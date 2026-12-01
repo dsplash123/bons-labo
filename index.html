@@ -264,6 +264,8 @@ h3{font-size:13px; text-transform:uppercase; letter-spacing:.07em; color:var(--m
     <div class="voice">
       <button class="btn rec" id="btnRec" type="button" aria-pressed="false"><span class="dot"></span><span id="recLabel">Enregistrer une note vocale</span></button>
       <span class="rectime" id="recTime" hidden>0:00</span>
+      <label class="btn" for="audIn">Joindre un fichier audio</label>
+      <input id="audIn" type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.caf,.qta" multiple class="vh">
     </div>
     <div class="clips" id="clips"></div>
     <div class="notetools">
@@ -576,7 +578,7 @@ function pickMime(){
 }
 const extFor=type=>/mp4|aac|m4a/.test(type)?'m4a':/webm/.test(type)?'webm':/ogg/.test(type)?'ogg':'m4a';
 function renderClips(){
-  $('#clips').innerHTML=clips.map((c,i)=>`<div class="clip" data-i="${i}"><span class="meta">Note ${i+1} · ${fmtDur(c.dur)}</span>
+  $('#clips').innerHTML=clips.map((c,i)=>`<div class="clip" data-i="${i}"><span class="meta">Note ${i+1}${c.dur?' · '+fmtDur(c.dur):''}</span>
     <audio controls preload="metadata" src="${c.url}"></audio><button type="button" data-cliprm>Supprimer</button></div>`).join('');
 }
 function setRecUI(on){
@@ -612,9 +614,23 @@ $('#clips').addEventListener('click',e=>{
   if(!e.target.matches('[data-cliprm]')) return;
   const i=+e.target.closest('.clip').dataset.i; URL.revokeObjectURL(clips[i].url); clips.splice(i,1); renderClips();
 });
+function audioDur(url){
+  return new Promise(res=>{ const a=new Audio(); let done=false; const fin=d=>{ if(!done){ done=true; res(isFinite(d)?d:0); } };
+    a.preload='metadata'; a.onloadedmetadata=()=>fin(a.duration); a.onerror=()=>fin(0); a.src=url; setTimeout(()=>fin(0),5000); });
+}
+$('#audIn').addEventListener('change', async e=>{
+  const files=[...e.target.files]; e.target.value='';
+  if(!files.length) return;
+  for(const f of files){
+    const url=URL.createObjectURL(f), type=f.type||(/\.mp3$/i.test(f.name)?'audio/mpeg':/\.wav$/i.test(f.name)?'audio/wav':'audio/mp4');
+    clips.push({blob:f, type, dur:await audioDur(url), url});
+  }
+  renderClips(); renderVids();
+  status(`${files.length} fichier${files.length>1?'s':''} audio ajouté${files.length>1?'s':''}. ${files.length>1?'Ils seront joints':'Il sera joint'} au mail avec le PDF.`,'ok');
+});
 function clipFiles(){
   const n=S.nom.trim().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9]+/g,'_')||'patient';
-  return clips.map((c,i)=>new File([c.blob], `Note_vocale_${n}_${i+1}.${extFor(c.type)}`, {type:c.type.split(';')[0]}));
+  return clips.map((c,i)=>new File([c.blob], `Note_vocale_${n}_${i+1}.${(c.blob.name&&/\.([a-z0-9]{2,4})$/i.test(c.blob.name))?c.blob.name.split('.').pop().toLowerCase():extFor(c.type)}`, {type:c.type.split(';')[0]}));
 }
 function clipsLine(){ return clips.length?`${clips.length} note${clips.length>1?'s':''} vocale${clips.length>1?'s':''} jointe${clips.length>1?'s':''} (${clips.map(c=>fmtDur(c.dur)).join(', ')})`:''; }
 
