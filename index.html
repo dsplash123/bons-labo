@@ -122,6 +122,11 @@ label.f{display:flex; flex-direction:column; gap:4px; font-size:12.5px; font-wei
 .ph img{width:100%; aspect-ratio:4/3; object-fit:cover; display:block; background:var(--sunk)}
 .ph .pb{padding:6px; display:flex; flex-direction:column; gap:6px}
 .ph input{border:1px solid var(--line); background:var(--surface); border-radius:6px; padding:6px 8px; font-size:15px; width:100%; min-width:0}
+.vids{display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:10px; margin-bottom:10px}
+.vids:empty{display:none}
+.vid video{width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; display:block}
+.vid .meta{font-size:12.5px; color:var(--muted); font-family:var(--f-mono)}
+.sizewarn{font-size:13px; color:var(--danger); margin:0 0 10px}
 .ph button{border:0; background:none; color:var(--muted); font-size:13px; cursor:pointer; text-align:left; padding:0}
 textarea#notes{min-height:150px; resize:vertical; line-height:1.5}
 .hint{font-size:12.5px; color:var(--muted); margin-top:6px}
@@ -241,6 +246,15 @@ h3{font-size:13px; text-transform:uppercase; letter-spacing:.07em; color:var(--m
     <label class="btn addph" for="photoIn">Ajouter des photos</label>
     <input id="photoIn" type="file" accept="image/*" multiple class="vh">
     <p class="hint">Prenez la photo avec l'onglet du teintier placé à côté de la dent, au même plan. Les photos sont intégrées au PDF et jointes en pleine résolution à l'envoi. Elles ne sont pas conservées dans les brouillons ni l'historique.</p>
+  </section>
+
+  <section class="card" aria-labelledby="h-vid">
+    <h2 id="h-vid">Vidéos</h2>
+    <p class="sub">Sourire en dynamique, phonation, ligne du sourire, essayage en bouche…</p>
+    <div class="vids" id="vids"></div>
+    <label class="btn addph" for="vidIn">Ajouter des vidéos</label>
+    <input id="vidIn" type="file" accept="video/*" multiple class="vh">
+    <p class="hint" id="vidHint">Filmez directement ou choisissez dans la photothèque. Les vidéos sont jointes au mail avec le PDF ; le PDF indique leur présence avec une vignette.</p>
   </section>
 
   <section class="card" aria-labelledby="h-no">
@@ -474,8 +488,53 @@ $('#btnNew').addEventListener('click',()=>{
     setTimeout(()=>{ delete $('#btnNew').dataset.armed; $('#btnNew').textContent='Nouveau bon'; },4000); return;
   }
   delete $('#btnNew').dataset.armed; $('#btnNew').textContent='Nouveau bon';
-  const keepLab=S.lab; S=blank(); S.lab=keepLab; save(); photos=[]; renderPhotos(); clips.forEach(c=>URL.revokeObjectURL(c.url)); clips=[]; renderClips(); fillForm(); status(''); window.scrollTo({top:0});
+  const keepLab=S.lab; S=blank(); S.lab=keepLab; save(); photos=[]; renderPhotos(); clips.forEach(c=>URL.revokeObjectURL(c.url)); clips=[]; renderClips(); vids.forEach(v=>URL.revokeObjectURL(v.url)); vids=[]; renderVids(); fillForm(); status(''); window.scrollTo({top:0});
 });
+
+/* ---------- Vidéos (en mémoire uniquement) ---------- */
+let vids=[];
+const MB=1024*1024, MAIL_LIMIT=20*MB;
+const fmtMB=b=>b>=MB?(b/MB).toFixed(b>=100*MB?0:1).replace('.',',')+' Mo':Math.max(1,Math.round(b/1024))+' Ko';
+function vidThumb(url){
+  return new Promise(res=>{
+    const v=document.createElement('video'); let done=false;
+    const fin=r=>{ if(!done){ done=true; v.removeAttribute('src'); v.load(); res(r); } };
+    v.muted=true; v.playsInline=true; v.preload='auto'; v.src=url;
+    v.addEventListener('loadedmetadata',()=>{ try{ v.currentTime=Math.min(0.5,(v.duration||1)/3); }catch(e){} });
+    v.addEventListener('seeked',()=>{ try{
+      const k=Math.min(1,640/Math.max(v.videoWidth,v.videoHeight)); const c=document.createElement('canvas');
+      c.width=Math.round(v.videoWidth*k); c.height=Math.round(v.videoHeight*k);
+      c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+      fin({data:c.toDataURL('image/jpeg',0.8), w:c.width, h:c.height, dur:v.duration});
+    }catch(e){ fin({dur:v.duration}); } });
+    v.addEventListener('error',()=>fin({}));
+    setTimeout(()=>fin({dur:isFinite(v.duration)?v.duration:0}),6000);
+  });
+}
+function totalAttach(){ return [...photos.map(p=>p.file.size), ...clips.map(c=>c.blob.size), ...vids.map(v=>v.file.size)].reduce((a,b)=>a+b,0); }
+function renderVids(){
+  const tot=totalAttach();
+  $('#vids').innerHTML=vids.map((v,i)=>`<div class="ph vid" data-i="${i}"><video src="${v.url}" controls playsinline preload="metadata"></video>
+    <div class="pb"><span class="meta">${v.dur?fmtDur(v.dur)+' · ':''}${fmtMB(v.file.size)}</span>
+    <input data-vcap placeholder="Légende (ex. sourire forcé, essayage biscuit)" value="${esc(v.caption)}" autocomplete="off"><button type="button" data-vrm>Retirer</button></div></div>`).join('')
+    + (vids.length&&tot>MAIL_LIMIT?`<p class="sizewarn" style="grid-column:1/-1">Pièces jointes : ${fmtMB(tot)} au total, au-delà de la limite habituelle des mails (20 à 25 Mo). Dans Mail, acceptez « Utiliser Mail Drop » quand il est proposé : le labo recevra un lien de téléchargement.</p>`:'');
+}
+$('#vidIn').addEventListener('change', async e=>{
+  const files=[...e.target.files]; e.target.value='';
+  if(!files.length) return;
+  status('Préparation des vidéos…');
+  for(const f of files){
+    const url=URL.createObjectURL(f); const t=await vidThumb(url);
+    vids.push({file:f, url, thumb:t.data?t:null, dur:t.dur&&isFinite(t.dur)?t.dur:0, caption:''});
+  }
+  renderVids(); status(`${vids.length} vidéo${vids.length>1?'s':''} prête${vids.length>1?'s':''} (${fmtMB(vids.reduce((a,v)=>a+v.file.size,0))}).`,'ok');
+});
+$('#vids').addEventListener('input',e=>{ if(e.target.matches('[data-vcap]')) vids[+e.target.closest('.vid').dataset.i].caption=e.target.value; });
+$('#vids').addEventListener('click',e=>{ if(e.target.matches('[data-vrm]')){ const i=+e.target.closest('.vid').dataset.i; URL.revokeObjectURL(vids[i].url); vids.splice(i,1); renderVids(); } });
+function vidFiles(){
+  const n=S.nom.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'_')||'patient';
+  return vids.map((v,i)=>{ const ext=(v.file.name.split('.').pop()||'mov').toLowerCase(); return new File([v.file], `Video_${n}_${i+1}.${ext}`, {type:v.file.type||'video/quicktime'}); });
+}
 
 /* ---------- Photos de teinte (en mémoire uniquement) ---------- */
 let photos=[];
@@ -498,7 +557,7 @@ $('#photoIn').addEventListener('change', async e=>{
   if(!files.length) return;
   status('Préparation des photos…');
   for(const f of files){ try{ photos.push(await prepPhoto(f)); }catch(err){ status('Une photo n\'a pas pu être lue (format non pris en charge).','err'); } }
-  renderPhotos(); if(!$('#status').classList.contains('err')) status(`${photos.length} photo${photos.length>1?'s':''} de teinte prête${photos.length>1?'s':''}.`,'ok');
+  renderPhotos(); renderVids(); if(!$('#status').classList.contains('err')) status(`${photos.length} photo${photos.length>1?'s':''} de teinte prête${photos.length>1?'s':''}.`,'ok');
 });
 $('#photos').addEventListener('input',e=>{ if(e.target.matches('[data-cap]')) photos[+e.target.closest('.ph').dataset.i].caption=e.target.value; });
 $('#photos').addEventListener('click',e=>{ if(e.target.matches('[data-phrm]')){ photos.splice(+e.target.closest('.ph').dataset.i,1); renderPhotos(); } });
@@ -542,7 +601,7 @@ async function startRec(){
     const blob=new Blob(chunks,{type});
     rec=null; setRecUI(false);
     if(blob.size<800||dur<0.8){ status('Enregistrement trop court, rien n\'a été gardé.','err'); return; }
-    clips.push({blob, type, dur, url:URL.createObjectURL(blob)}); renderClips();
+    clips.push({blob, type, dur, url:URL.createObjectURL(blob)}); renderClips(); renderVids();
     status(`Note vocale de ${fmtDur(dur)} prête. Elle sera jointe au mail avec le PDF.`,'ok');
   };
   rec.start(1000); recStart=Date.now(); setRecUI(true); status('Enregistrement en cours…');
@@ -665,7 +724,7 @@ function logHist(){
 /* ---------- Contenu texte ---------- */
 function subject(){ return `Bon de commande - ${patient()||'patient'}${S.date?' - retour souhaité le '+fmtDate(S.date):''}`; }
 function shortBody(){
-  return `Bonjour,\n\nVeuillez trouver ci-joint le bon de commande pour ${patient()||'le patient'}${S.date?', avec un retour souhaité le '+fmtDate(S.date):''} (étape : ${S.etape.toLowerCase()})${photos.length?`, ainsi que ${photos.length} photo${photos.length>1?'s':''} de teinte en pleine résolution`:''}.${clips.length?`\n\nJe joins aussi ${clips.length>1?'des notes vocales':'une note vocale'} qui complète${clips.length>1?'nt':''} les consignes écrites.`:''}\n\nBien cordialement,\n${cab.praticien}\n${cab.cabinet}${cab.tel?'\n'+cab.tel:''}`;
+  return `Bonjour,\n\nVeuillez trouver ci-joint le bon de commande pour ${patient()||'le patient'}${S.date?', avec un retour souhaité le '+fmtDate(S.date):''} (étape : ${S.etape.toLowerCase()})${photos.length?`, ainsi que ${photos.length} photo${photos.length>1?'s':''} de teinte en pleine résolution`:''}.${clips.length?`\n\nJe joins aussi ${clips.length>1?'des notes vocales':'une note vocale'} qui complète${clips.length>1?'nt':''} les consignes écrites.`:''}${vids.length?`\n\nVous trouverez également ${vids.length>1?vids.length+' vidéos':'une vidéo'} en pièce jointe${vids.length>1?'s':''}.`:''}\n\nBien cordialement,\n${cab.praticien}\n${cab.cabinet}${cab.tel?'\n'+cab.tel:''}`;
 }
 function fullText(){
   const L=[];
@@ -686,7 +745,7 @@ function validate(){
   if(!S.nom.trim()){ status('Indiquez le nom du patient.','err'); $('#nom').focus(); return false; }
   if(!lab().email){ status('Ce laboratoire n\'a pas d\'adresse email. Ajoutez-la dans Réglages.','err'); return false; }
   if(rec){ status('Arrêtez l\'enregistrement vocal avant d\'envoyer.','err'); return false; }
-  if(!orderedTeeth().length && !S.notes.trim() && !clips.length){ status('Ajoutez au moins un élément sur le schéma ou une note.','err'); return false; }
+  if(!orderedTeeth().length && !S.notes.trim() && !clips.length && !vids.length){ status('Ajoutez au moins un élément sur le schéma ou une note.','err'); return false; }
   return true;
 }
 
@@ -782,6 +841,26 @@ function buildPdf(){
     }
   }
 
+  // Vidéos
+  if(vids.length){
+    section('Vidéos jointes au mail');
+    const tw=(CW-12)/3, maxH=34;
+    for(let i=0;i<vids.length;i+=3){
+      const row=vids.slice(i,i+3).map(v=>{ let w=tw, h=maxH; if(v.thumb){ h=tw*v.thumb.h/v.thumb.w; if(h>maxH){ h=maxH; w=maxH*v.thumb.w/v.thumb.h; } } return {v,w,h}; });
+      const rowH=Math.max(...row.map(o=>o.h))+10; ensure(rowH);
+      row.forEach((o,j)=>{ const x=M+j*(tw+6), idx=i+j+1;
+        if(o.v.thumb){ doc.addImage(o.v.thumb.data,'JPEG',x,y,o.w,o.h); }
+        else { doc.setFillColor(...SOFT); doc.roundedRect(x,y,o.w,o.h,1.5,1.5,'F'); }
+        doc.setFillColor(24,35,43); doc.circle(x+o.w/2,y+o.h/2,4.2,'F'); doc.setFillColor(255,255,255);
+        doc.triangle(x+o.w/2-1.4,y+o.h/2-2.2,x+o.w/2-1.4,y+o.h/2+2.2,x+o.w/2+2.4,y+o.h/2,'F');
+        doc.setFont('helvetica','bold'); doc.setFontSize(8.5); doc.setTextColor(...INK);
+        doc.text(`Vidéo ${idx}${o.v.dur?' · '+fmtDur(o.v.dur):''}`, x, y+o.h+4);
+        if(o.v.caption){ doc.setFont('helvetica','normal'); doc.setTextColor(...MUTE); doc.text(doc.splitTextToSize(o.v.caption,tw)[0], x, y+o.h+8); }
+      });
+      y+=rowH+2;
+    }
+  }
+
   // Notes
   if(S.notes.trim()||clips.length){
     section('Notes du praticien');
@@ -805,9 +884,10 @@ $('#btnShare').addEventListener('click', async ()=>{
   if(!validate()||!pdfReady()) return;
   const blob=buildPdf().output('blob');
   const file=new File([blob], fileName(), {type:'application/pdf'});
-  const want=[file, ...clipFiles(), ...photoFiles()];
+  const want=[file, ...clipFiles(), ...vidFiles(), ...photoFiles()];
   const can=f=>{ try{ return navigator.canShare({files:f}); }catch(e){ return false; } };
   let files=want;
+  if(navigator.canShare && !can(files)) files=[file, ...clipFiles(), ...vidFiles()];
   if(navigator.canShare && !can(files)) files=[file, ...clipFiles()];
   if(navigator.canShare && !can(files)) files=[file];
   const dropped=want.length-files.length;
